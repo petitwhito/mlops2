@@ -58,13 +58,24 @@ p = 0.8
 
 app = fa.FastAPI()
 
-@app.post("/predict")
-def predict(Age: int, Sex: int, ChestPainType: int, RestingBP: int, Cholesterol: int, FastingBS: int, RestingECG: int, MaxHR: int, ExerciseAngina: int, Oldpeak: float, ST_Slope: int):
+def ensure_models_loaded():
+    """Load whichever model is still missing, without discarding the other.
+
+    At startup both models are the same, so a single load is shared. But if
+    /update-model was called before the first /predict, next_model already
+    holds the canary version and must be preserved: only current_model is
+    loaded then.
+    """
     global current_model, next_model
     if current_model is None:
         current_model = load_model_from_mlflow()
-        next_model = load_model_from_mlflow()
-    
+    if next_model is None:
+        next_model = current_model
+
+@app.post("/predict")
+def predict(Age: int, Sex: int, ChestPainType: int, RestingBP: int, Cholesterol: int, FastingBS: int, RestingECG: int, MaxHR: int, ExerciseAngina: int, Oldpeak: float, ST_Slope: int):
+    ensure_models_loaded()
+
     if random.random() < p:
         model = current_model
         model_used = "current"
@@ -86,5 +97,13 @@ def update_model():
 @app.post("/accept-next-model")
 def accept_next_model():
     global current_model, next_model
+    if next_model is None:
+        # Nothing to promote yet: claiming success here would set
+        # current_model to None and silently reload the default version
+        # on the next /predict.
+        raise fa.HTTPException(
+            status_code=409,
+            detail="No next model to accept: call /update-model first",
+        )
     current_model = next_model
     return {"message": "Next model accepted as current"}
